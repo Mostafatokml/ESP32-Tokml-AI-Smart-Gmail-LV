@@ -1,15 +1,29 @@
 name: ESP32 firmware build
 on:
   push:
-    branches: [main]
+    branches: [main, "audit/**", "fix/**"]
   pull_request:
   workflow_dispatch:
 jobs:
   compile:
     runs-on: ubuntu-latest
+    env:
+      ARDUINO_CLI_VERSION: 1.2.2
     steps:
       - uses: actions/checkout@v4
-      - uses: arduino/setup-arduino-cli@v2
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Set up Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+        with:
+          version: ${{ env.ARDUINO_CLI_VERSION }}
+      - name: Run project static checks
+        run: node tests/check-project.js
+      - name: Test Live backend
+        working-directory: backend
+        run: npm install --ignore-scripts && npm test
       - name: Configure ESP32 core
         run: |
           arduino-cli config init
@@ -23,4 +37,9 @@ jobs:
           arduino-cli lib install WebSockets
           arduino-cli lib install U8g2
       - name: Compile ESP32-WROOM-32
-        run: arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all firmware/TOKML_AI_SMART_Firmware
+        run: |
+          arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all \
+            --build-property build.flash_size=4MB \
+            --build-property build.psram_type=disabled \
+            --output-dir build firmware/TOKML_AI_SMART_Firmware
+          ls -lh build

@@ -1,7 +1,7 @@
 /*
   ============================================================
   TOKML AI SMART - COMPLETE ESP32 FIRMWARE
-  Version: 3.0.2
+  Version: 3.0.3
   Board: ESP32 DevKit V1
   Chip: ESP32-WROOM-32
   Flash: 4MB
@@ -36,6 +36,7 @@
 
 #include <WebServer.h>
 #include <WebSocketsServer.h>
+#include <WebSocketsClient.h>
 
 #include <Preferences.h>
 #include <FS.h>
@@ -65,7 +66,7 @@
 // ============================================================
 
 #define TOKML_DEVICE_NAME       "TOKML AI SMART"
-#define TOKML_FIRMWARE_VERSION  "3.0.2"
+#define TOKML_FIRMWARE_VERSION  "3.0.3"
 #define TOKML_DEVICE_ID         "TOKML-ESP32"
 
 #define TOKML_BOARD             "ESP32-WROOM-32"
@@ -3384,6 +3385,9 @@ class LiveAiManager {
 
 private:
 
+    static LiveAiManager* _activeInstance;
+    WebSocketsClient _ws;
+
     std::vector<LiveProvider> _providers;
 
     int _activeProviderIndex = -1;
@@ -3397,6 +3401,58 @@ private:
 
     uint32_t _lastConnectionAttempt = 0;
 
+    static void webSocketEventThunk(
+        WStype_t type,
+        uint8_t* payload,
+        size_t length
+    ) {
+        if (_activeInstance != nullptr) {
+            _activeInstance->onWebSocketEvent(type, payload, length);
+        }
+    }
+
+    void onWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
+        if (type == WStype_CONNECTED) {
+            _connectionState = CONNECTION_CONNECTED;
+            _lastError = "";
+            Serial.println("[LiveAI] Backend proxy transport connected");
+
+            DynamicJsonDocument setup(1024);
+            setup["type"] = "setup";
+            setup["model"] = hasActiveProvider()
+                ? _providers[_activeProviderIndex].model
+                : "";
+            String setupText;
+            serializeJson(setup, setupText);
+            _ws.sendTXT(setupText);
+            return;
+        }
+
+        if (type == WStype_DISCONNECTED) {
+            _connectionState = CONNECTION_DISCONNECTED;
+            _lastError = "Live backend connection closed";
+            Serial.println("[LiveAI] Backend proxy transport disconnected");
+            return;
+        }
+
+        if (type == WStype_ERROR) {
+            _connectionState = CONNECTION_ERROR;
+            _lastError = "Live backend WebSocket error";
+            Serial.println("[LiveAI] Backend proxy transport error");
+            return;
+        }
+
+        if (type == WStype_TEXT && payload != nullptr) {
+            String message;
+            message.reserve(length);
+            for (size_t i = 0; i < length; i++) {
+                message += (char)payload[i];
+            }
+            Serial.printf("[LiveAI] Backend response bytes: %u\n",
+                          (unsigned int)length);
+        }
+    }
+
 
     // --------------------------------------------------------
     // PROVIDER VALIDATION
@@ -3409,8 +3465,6 @@ private:
         if (provider.id.length() == 0) return false;
 
         if (provider.name.length() == 0) return false;
-
-        if (provider.apiKey.length() == 0) return false;
 
         if (provider.baseUrl.length() == 0) return false;
 
@@ -3486,6 +3540,8 @@ public:
 
         _lastError = "";
 
+        _activeInstance = this;
+        _ws.onEvent(webSocketEventThunk);
 
         Serial.println("[LiveAI] Manager initialized");
 
@@ -3675,6 +3731,98 @@ public:
 
         _lastError = "";
 
+        const LiveProvider& provider =
+            _providers[_activeProviderIndex];
+
+        if (provider.baseUrl.length() == 0) {
+            _connectionState = CONNECTION_ERROR;
+            _lastError = "Live backend URL is missing";
+            return false;
+        }
+
+        HTTPClient http;
+        String sessionUrl = provider.baseUrl;
+        sessionUrl.trim();
+        while (sessionUrl.endsWith("/")) {
+            sessionUrl.remove(sessionUrl.length() - 1);
+        }
+        sessionUrl += "/api/live/session";
+
+        WiFiClientSecure secureClient;
+        secureClient.setInsecure();
+
+        bool sessionOk = false;
+        String wsUrl;
+        if (sessionUrl.startsWith("https://")) {
+            http.begin(secureClient, sessionUrl);
+        } else {
+            http.begin(sessionUrl);
+        }
+        http.addHeader("Content-Type", "application/json");
+        int code = http.POST("{\"provider\":\"gemini\"}");
+        if (code >= 200 && code < 300) {
+            String body = http.getString();
+            DynamicJsonDocument response(1024);
+            if (!deserializeJson(response, body) &&
+                (bool)(response["success"] | false)) {
+                String token = response["session"] | "";
+                if (token.length() > 0) {
+                    wsUrl = provider.baseUrl;
+                    wsUrl.trim();
+                    while (wsUrl.endsWith("/")) {
+                        wsUrl.remove(wsUrl.length() - 1);
+                    }
+                    if (wsUrl.startsWith("https://")) {
+                        wsUrl = "wss://" + wsUrl.substring(8);
+                    } else if (wsUrl.startsWith("http://")) {
+                        wsUrl = "ws://" + wsUrl.substring(7);
+                    }
+                    wsUrl += "/live?session=" + token;
+                    sessionOk = true;
+                }
+            }
+            if (!sessionOk) {
+                _lastError = "Live backend returned an invalid session";
+            }
+        } else {
+            _lastError = "Live session request failed: " + String(code);
+        }
+        http.end();
+
+        if (!sessionOk) {
+            _connectionState = CONNECTION_ERROR;
+            return false;
+        }
+
+        if (wsUrl.startsWith("wss://")) {
+            String rest = wsUrl.substring(6);
+            int slash = rest.indexOf('/');
+            String host = slash < 0 ? rest : rest.substring(0, slash);
+            String path = slash < 0 ? "/" : rest.substring(slash);
+            int port = 443;
+            int colon = host.indexOf(':');
+            if (colon > 0) {
+                port = host.substring(colon + 1).toInt();
+                host = host.substring(0, colon);
+            }
+            _ws.beginSSL(host, port, path);
+        } else if (wsUrl.startsWith("ws://")) {
+            String rest = wsUrl.substring(5);
+            int slash = rest.indexOf('/');
+            String host = slash < 0 ? rest : rest.substring(0, slash);
+            String path = slash < 0 ? "/" : rest.substring(slash);
+            int colon = host.indexOf(':');
+            int port = 80;
+            if (colon > 0) {
+                port = host.substring(colon + 1).toInt();
+                host = host.substring(0, colon);
+            }
+            _ws.begin(host, port, path);
+        } else {
+            _connectionState = CONNECTION_ERROR;
+            _lastError = "Unsupported Live backend URL";
+            return false;
+        }
 
         return true;
     }
@@ -3685,11 +3833,7 @@ public:
     // --------------------------------------------------------
 
     void loop() {
-
-        // Realtime transport is intentionally not simulated.
-        // A provider-specific WebSocket or streaming adapter
-        // must be implemented before declaring a live session
-        // connected.
+        _ws.loop();
     }
 
 
@@ -3698,7 +3842,7 @@ public:
     // --------------------------------------------------------
 
     void disconnect() {
-
+        _ws.disconnect();
         _connectionState = CONNECTION_DISCONNECTED;
 
         _lastError = "";
@@ -3706,6 +3850,7 @@ public:
 
 };
 
+LiveAiManager* LiveAiManager::_activeInstance = nullptr;
 
 // ============================================================
 // END OF PART 3
@@ -5732,6 +5877,32 @@ private:
     }
 
     // --------------------------------------------------------
+    // Live proxy status and session API
+    // --------------------------------------------------------
+
+    void handleLiveStatus() {
+        if (!requireAuth()) return;
+        DynamicJsonDocument doc(512);
+        doc["success"] = true;
+        doc["connected"] = _liveAi->getState() == CONNECTION_CONNECTED;
+        doc["state"] = (int)_liveAi->getState();
+        doc["ready"] = _liveAi->isReady();
+        doc["error"] = _liveAi->getLastError();
+        sendJson(200, doc);
+    }
+
+    void handleLiveSession() {
+        if (!requireAuth()) return;
+        bool started = _liveAi->prepareConnection();
+        DynamicJsonDocument doc(512);
+        doc["success"] = started;
+        doc["connected"] = _liveAi->getState() == CONNECTION_CONNECTED;
+        doc["state"] = (int)_liveAi->getState();
+        doc["error"] = _liveAi->getLastError();
+        sendJson(started ? 202 : 400, doc);
+    }
+
+    // --------------------------------------------------------
     // Home Servers API
     // --------------------------------------------------------
 
@@ -6552,6 +6723,14 @@ private:
             handleLiveProviders();
         });
 
+        _server.on("/api/live/status", HTTP_GET, [this]() {
+            handleLiveStatus();
+        });
+
+        _server.on("/api/live/session", HTTP_POST, [this]() {
+            handleLiveSession();
+        });
+
         _server.on("/api/servers", HTTP_GET, [this]() {
             handleServers();
         });
@@ -6644,6 +6823,8 @@ private:
         _server.on("/api/settings", HTTP_OPTIONS, [this]() { handleOptions(); });
         _server.on("/api/providers", HTTP_OPTIONS, [this]() { handleOptions(); });
         _server.on("/api/live-providers", HTTP_OPTIONS, [this]() { handleOptions(); });
+        _server.on("/api/live/status", HTTP_OPTIONS, [this]() { handleOptions(); });
+        _server.on("/api/live/session", HTTP_OPTIONS, [this]() { handleOptions(); });
         _server.on("/api/servers", HTTP_OPTIONS, [this]() { handleOptions(); });
         _server.on("/api/home/action", HTTP_OPTIONS, [this]() { handleOptions(); });
         _server.on("/api/wifi", HTTP_OPTIONS, [this]() { handleOptions(); });
@@ -7077,7 +7258,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#03061a;border:1px sol
   <section class="screen" id="scr-personality"><h2>الشخصيات</h2><p class="sub">تخصيص شخصية المساعد</p><div class="card"><label>بيانات الشخصية — الاسم</label><input id="pName" placeholder="TOKML"><label>النوع</label><div class="seg"><button id="pGenderM" onclick="setGender('male')">رجل</button><button id="pGenderF" onclick="setGender('female')">امرأة</button></div><label>وصف اختياري للشخصية</label><textarea id="pPrompt" placeholder="مساعد ذكي وودود..."></textarea></div><div class="card"><b>معرض الشخصيات الروبوتية</b><div class="person-grid" id="avatarRow"><div class="person-card sel" data-av="TOKML" onclick="pickAvatar(this)"><div class="botface tokml"><div class="botmouth"></div></div><h4>TOKML Original</h4><small>تقني · متوازن</small></div><div class="person-card" data-av="Nova" onclick="pickAvatar(this)"><div class="botface nova"><div class="botmouth"></div></div><h4>Nova</h4><small>حيوية · سريعة</small></div><div class="person-card" data-av="Aura" onclick="pickAvatar(this)"><div class="botface aura"><div class="botmouth"></div></div><h4>Aura</h4><small>هادئة · حكيمة</small></div><div class="person-card" data-av="Titan" onclick="pickAvatar(this)"><div class="botface titan"><div class="botmouth"></div></div><h4>Titan</h4><small>قوية · عملية</small></div><div class="person-card" data-av="Luna" onclick="pickAvatar(this)"><div class="botface luna"><div class="botmouth"></div></div><h4>Luna</h4><small>لطيفة · دافئة</small></div></div><div class="preview-face botface tokml" id="personPreview"><div class="botmouth"></div></div><button class="btn ghost full" onclick="previewPersonality()">معاينة الشخصية</button></div><div class="card"><b>إعدادات التخصيص المتقدمة</b><div class="colorrow"><div><label>لون العينين</label><input id="pEyeColor" class="color-input" type="color" value="#67e8f9"></div><div><label>لون الإضاءة</label><input id="pLightColor" class="color-input" type="color" value="#a78bfa"></div></div><label>شكل الفم</label><select id="pMouth"><option value="smile">ابتسامة</option><option value="line">خط مستقيم</option><option value="talk">متحدث</option><option value="soft">ناعم</option></select><label>لغة الردود</label><select id="pLang"><option value="ar">العربية</option><option value="en">English</option></select><label>درجة الإبداع: <span class="rangeval" id="pTempVal">0.7</span></label><input type="range" id="pTemp" min="0" max="1.5" step="0.1" value="0.7" oninput="$('pTempVal').textContent=(+this.value).toFixed(1)"><div class="person-actions"><button class="btn danger" onclick="resetPersonality()">إعادة تعيين</button><button class="btn" onclick="savePersonality()">حفظ التغييرات</button></div><p class="msg" id="pMsg"></p></div></section>
 
   <!-- ===== ENGINES (LIVE) ===== -->
-  <section class="screen" id="scr-engines"><h2>محركات الذكاء الاصطناعي</h2><p class="sub">اختر طريقة تشغيل المساعد — وتظهر المكالمة على الشاشة الرئيسية</p><div class="card"><b>طريقة التشغيل</b><div class="modecards" id="aiModeCards"><div class="modecard sel" data-mode="local" onclick="selectAIMode(this)"><b>Local AI</b><small>تشغيل المساعد المحلي والواجهة المعتادة.</small></div><div class="modecard" data-mode="gemini_live" onclick="selectAIMode(this)"><b>Gemini Live</b><small>محادثة صوتية مباشرة تظهر في Home عند التفعيل.</small></div><div class="modecard" data-mode="other" onclick="selectAIMode(this)"><b>مزود آخر</b><small>استخدام مزود آخر متاح من قائمة النماذج.</small></div></div><input type="hidden" id="aiMode" value="local"><div class="switchrow"><span>تفعيل الوضع المختار</span><div class="sw" id="aiModeEnabled" onclick="toggleSw(this)"></div></div><p class="muted">اختيار Gemini Live هنا لا يفتح شاشة مستقلة؛ بعد الحفظ يظهر زر المكالمة في Home.</p></div><div class="card" id="liveProviderCard"><b>إعداد مزود Gemini Live</b><label>الاسم</label><input id="lvName" placeholder="Gemini Live"><label>المزود</label><select id="lvProvider"><option value="gemini">Gemini Live</option><option value="openai">OpenAI Realtime</option><option value="custom">Custom Provider</option></select><label>الموديل</label><input id="lvModel" placeholder="gemini-live"><label>رابط القاعدة</label><input id="lvBase" placeholder="wss://generativelanguage.googleapis.com"><label>مفتاح API</label><input id="lvKey" type="password" placeholder="اتركه فارغًا للإبقاء على المحفوظ"><div class="switchrow"><span>مزود مفعّل</span><div class="sw on" id="lvEnabled" onclick="toggleSw(this)"></div></div><div class="switchrow"><span>يدعم الصوت المباشر</span><div class="sw on" id="lvRealtime" onclick="toggleSw(this)"></div></div><button class="btn full" onclick="saveLive();saveAIMode()">حفظ مزود Live وطريقة التشغيل</button><p class="msg" id="lvMsg"></p></div><button class="btn ghost full" onclick="loadLive()">تحديث المزودات</button></section>
+  <section class="screen" id="scr-engines"><h2>محركات الذكاء الاصطناعي</h2><p class="sub">اختر طريقة تشغيل المساعد — وتظهر المكالمة على الشاشة الرئيسية</p><div class="card"><b>طريقة التشغيل</b><div class="modecards" id="aiModeCards"><div class="modecard sel" data-mode="local" onclick="selectAIMode(this)"><b>Local AI</b><small>تشغيل المساعد المحلي والواجهة المعتادة.</small></div><div class="modecard" data-mode="gemini_live" onclick="selectAIMode(this)"><b>Gemini Live</b><small>محادثة صوتية مباشرة عبر Proxy آمن عند التفعيل.</small></div><div class="modecard" data-mode="other" onclick="selectAIMode(this)"><b>مزود آخر</b><small>استخدام مزود آخر متاح من قائمة النماذج.</small></div></div><input type="hidden" id="aiMode" value="local"><div class="switchrow"><span>تفعيل الوضع المختار</span><div class="sw" id="aiModeEnabled" onclick="toggleSw(this)"></div></div><p class="muted">لن تظهر حالة «متصل» إلا بعد مصافحة WebSocket حقيقية مع Backend Proxy.</p></div><div class="card" id="liveProviderCard"><b>إعداد مزود Gemini Live الآمن</b><label>الاسم</label><input id="lvName" placeholder="Gemini Live"><label>المزود</label><select id="lvProvider"><option value="gemini">Gemini Live</option><option value="openai">OpenAI Realtime</option><option value="custom">Custom Provider</option></select><label>الموديل</label><input id="lvModel" placeholder="gemini-live"><label>رابط Backend Proxy</label><input id="lvBase" placeholder="https://live.example.com"><p class="muted">لا يدخل مفتاح المزود هنا ولا يُحفظ في ESP32. يحفظ المفتاح فقط كمتغير سرّي في خادم Proxy.</p><div class="switchrow"><span>مزود مفعّل</span><div class="sw on" id="lvEnabled" onclick="toggleSw(this)"></div></div><div class="switchrow"><span>يدعم الصوت المباشر</span><div class="sw on" id="lvRealtime" onclick="toggleSw(this)"></div></div><button class="btn full" onclick="saveLive();saveAIMode()">حفظ مزود Live وطريقة التشغيل</button><p class="msg" id="lvMsg"></p></div><button class="btn ghost full" onclick="loadLive()">تحديث المزودات</button></section>
 
   <!-- ===== MODELS / CHAT PROVIDERS ===== -->
   <section class="screen" id="scr-models">
@@ -7371,7 +7552,16 @@ async function sendChat() {
   setReady("جاهز للاستماع", true);
 }
 function setConnectionStatus(label, kind){const el=$('connectionStatus');if(!el)return;el.textContent=label;el.className='connection-status '+(kind||'');}
-function syncConnectionStatus(wifi){if(!wifi){setConnectionStatus('غير متصل','offline');return;}if(selectedAIMode==='gemini_live'){setConnectionStatus('متصل بـ Gemini Live','live');}else{setConnectionStatus('متصل محليًا','');}}
+async function syncConnectionStatus(wifi){
+  if(!wifi){setConnectionStatus('غير متصل','offline');return;}
+  if(selectedAIMode==='gemini_live'){
+    try{
+      const live=await api('/api/live/status');
+      if(live.connected){setConnectionStatus('متصل بـ Gemini Live','live');}
+      else{setConnectionStatus(live.error?'Live غير متصل: '+live.error:'Live غير متصل','offline');}
+    }catch(e){setConnectionStatus('Live غير متصل','offline');}
+  }else{setConnectionStatus('متصل محليًا','');}
+}
 function setReady(t, on) {
   const rf=$("robotFace"); if(rf && t.includes('استماع')) rf.classList.add('listening');
   const modeClass=(t.includes('Gemini')?'live':'');
@@ -7438,11 +7628,11 @@ function resetPersonality(){selectedAvatar='TOKML';$('pName').value='TOKML';$('p
 /* Assistant mode routing */
 let selectedAIMode='local', homeLiveTimer=null;
 function selectAIMode(el){document.querySelectorAll('#aiModeCards .modecard').forEach(x=>x.classList.remove('sel'));el.classList.add('sel');selectedAIMode=el.dataset.mode;$('aiMode').value=selectedAIMode;setSw('aiModeEnabled',selectedAIMode!=='local');}
-function applyHomeMode(mode){if(mode==='gemini_live'){setConnectionStatus('متصل بـ Gemini Live','live');setReady('Gemini Live جاهز',false);}else{endHomeLive();setConnectionStatus('متصل محليًا','');setReady('جاهز للاستماع',true);}}
+function applyHomeMode(mode){if(mode==='gemini_live'){syncConnectionStatus(settingsCache&&settingsCache.wifiConnected!==false);setReady('Gemini Live بانتظار الاتصال الحقيقي',false);}else{endHomeLive();setConnectionStatus('متصل محليًا','');setReady('جاهز للاستماع',true);}}
 async function loadAIMode(){try{const d=await api('/api/settings');settingsCache=d;const mode=d.aiMode||'local';selectedAIMode=mode;$('aiMode').value=mode;document.querySelectorAll('#aiModeCards .modecard').forEach(x=>x.classList.toggle('sel',x.dataset.mode===mode));setSw('aiModeEnabled',mode!=='local');applyHomeMode(mode);}catch(e){}}
 async function saveAIMode(){const mode=$('aiMode').value;try{await api('/api/settings','PUT',{aiMode:swVal('aiModeEnabled')?mode:'local',enableLiveAI:swVal('aiModeEnabled')});await loadSettingsCache();applyHomeMode(swVal('aiModeEnabled')?mode:'local');$('lvMsg').textContent='تم حفظ طريقة التشغيل؛ الشخصية الرئيسية ستعرض الحالة الجديدة';$('lvMsg').className='msg ok';}catch(e){$('lvMsg').textContent=e.message;$('lvMsg').className='msg err';}}
-function startHomeLive(){if(selectedAIMode!=='gemini_live'){addLog('sys','فعّل Gemini Live أولاً من إعدادات محركات الذكاء الاصطناعي');return;}const r=$('robotFace');r.className='robot listening';setConnectionStatus('متصل بـ Gemini Live','live');setReady('Gemini Live يستمع...',false);}
-function endHomeLive(){const r=$('robotFace');if(r)r.className='robot';if(selectedAIMode==='gemini_live')setConnectionStatus('متصل بـ Gemini Live','live');}
+async function startHomeLive(){if(selectedAIMode!=='gemini_live'){addLog('sys','فعّل Gemini Live أولاً من إعدادات محركات الذكاء الاصطناعي');return;}try{setConnectionStatus('جارٍ الاتصال بـ Live...','offline');const d=await api('/api/live/session','POST',{});if(!d.success){throw new Error(d.error||'فشل بدء جلسة Live');}for(let i=0;i<10;i++){await new Promise(r=>setTimeout(r,500));const s=await api('/api/live/status');if(s.connected){const r=$('robotFace');r.className='robot listening';setConnectionStatus('متصل بـ Gemini Live','live');setReady('Gemini Live يستمع...',false);return;}if(s.error){throw new Error(s.error);}}throw new Error('انتهت مهلة الاتصال بالخادم');}catch(e){setConnectionStatus('Live غير متصل','offline');setReady('Gemini Live غير متصل',false);addLog('sys','خطأ Live: '+e.message);}}
+function endHomeLive(){const r=$('robotFace');if(r)r.className='robot';api('/api/live/status').then(d=>{if(d.connected)setConnectionStatus('متصل بـ Gemini Live','live');else setConnectionStatus('Live غير متصل','offline');}).catch(()=>setConnectionStatus('Live غير متصل','offline'));if(selectedAIMode==='gemini_live')setReady('Gemini Live غير متصل',false);}
 
 /* Providers */
 const PRESETS = {
@@ -7513,8 +7703,8 @@ async function selectProvider(id) {
 /* Live providers */
 let editingLiveId = "";
 const LIVE_PRESETS = {
-  gemini: { name: "Gemini Live", model: "gemini-2.5-flash", base: "https://generativelanguage.googleapis.com/v1beta" },
-  openai: { name: "OpenAI Realtime", model: "gpt-4o-realtime-preview", base: "https://api.openai.com/v1" },
+  gemini: { name: "Gemini Live", model: "gemini-2.5-flash", base: "https://live.example.com" },
+  openai: { name: "OpenAI Realtime", model: "gpt-4o-realtime-preview", base: "https://live.example.com" },
   custom: { name: "Custom Provider", model: "", base: "" }
 };
 function applyLivePreset() {
@@ -7543,7 +7733,7 @@ function editLive(id) {
   const pr = (window._liveProviders || []).find(x => x.id === id); if (!pr) return;
   editingLiveId = id;
   $("lvName").value = pr.name || ""; $("lvProvider").value = pr.type || "custom";
-  $("lvModel").value = pr.model || ""; $("lvBase").value = pr.baseUrl || ""; $("lvKey").value = "";
+  $("lvModel").value = pr.model || ""; $("lvBase").value = pr.baseUrl || "";
   setSw("lvEnabled", pr.enabled); setSw("lvDefault", pr.isDefault); setSw("lvRealtime", pr.supportsRealtime);
 }
 async function saveLive() {
@@ -7553,10 +7743,10 @@ async function saveLive() {
       id: editingLiveId || ("live-" + Date.now()),
       name: $("lvName").value.trim(), provider: $("lvProvider").value,
       model: $("lvModel").value.trim(), baseUrl: $("lvBase").value.trim(),
-      apiKey: $("lvKey").value.trim(), enabled: swVal("lvEnabled"), isDefault: swVal("lvDefault"),
+      enabled: swVal("lvEnabled"), isDefault: swVal("lvDefault"),
       supportsRealtime: swVal("lvRealtime"), supportsAudioInput: true, supportsAudioOutput: true
     });
-    editingLiveId = ""; $("lvKey").value = "";
+    editingLiveId = "";
     $("lvMsg").textContent = "تم حفظ المحرك"; $("lvMsg").className = "msg ok";
     loadLive();
   } catch(e) { $("lvMsg").textContent = e.message; $("lvMsg").className = "msg err"; }
@@ -7771,12 +7961,12 @@ $("topPill").innerHTML = "IP: <b>" + esc(location.hostname) + "</b>";
 /* v3.1 interactive preview behaviors */
 let liveVoice = 'Kore', liveTimer = null;
 function pickLiveVoice(el){document.querySelectorAll('#liveVoices .voicecard').forEach(x=>x.classList.remove('sel'));el.classList.add('sel');liveVoice=el.dataset.v;}
-function startLivePreview(){if(!swVal('liveConsent')){$('liveMsg').textContent='يجب تفعيل الموافقة لهذه المكالمة أولاً';$('liveMsg').className='msg err';return;} $('liveState').textContent='Listening — معاينة';$('liveDot').style.background='var(--pink)';$('liveRobot').className='robot listening';$('liveMsg').textContent='تم بدء جلسة Gemini Live تجريبية بصوت '+liveVoice+'؛ لا يتم إرسال صوت حقيقي في المعاينة.';$('liveMsg').className='msg ok';let n=28;clearInterval(liveTimer);liveTimer=setInterval(()=>{n=18+Math.floor(Math.random()*70);$('liveMeter').style.width=n+'%';},220);}
+async function startLivePreview(){if(!swVal('liveConsent')){$('liveMsg').textContent='يجب تفعيل الموافقة لهذه المكالمة أولاً';$('liveMsg').className='msg err';return;}try{const d=await api('/api/live/session','POST',{});if(!d.success){throw new Error(d.error||'فشل بدء جلسة Live');}for(let i=0;i<10;i++){await new Promise(r=>setTimeout(r,500));const s=await api('/api/live/status');if(s.connected){$('liveState').textContent='Listening — متصل فعليًا';$('liveDot').style.background='var(--green)';$('liveRobot').className='robot listening';$('liveMsg').textContent='اتصال Gemini Live الحقيقي نشط بصوت '+liveVoice+' عبر Backend Proxy.';$('liveMsg').className='msg ok';clearInterval(liveTimer);liveTimer=setInterval(()=>{$('liveMeter').style.width='18%';},220);return;}if(s.error)throw new Error(s.error);}throw new Error('انتهت مهلة الاتصال');}catch(e){$('liveState').textContent='غير متصل';$('liveDot').style.background='var(--red)';$('liveRobot').className='robot';$('liveMeter').style.width='0%';$('liveMsg').textContent='لم ينشأ اتصال حقيقي: '+e.message;$('liveMsg').className='msg err';}}
 function endLivePreview(){clearInterval(liveTimer);$('liveState').textContent='جاهز للمكالمة';$('liveDot').style.background='var(--green)';$('liveRobot').className='robot';$('liveMeter').style.width='0%';}
 function previewRobotState(state){const r=$('robotFace');if(!r)return;r.className='robot '+state;const names={listening:'أستمع إليك...',thinking:'أفكر...',happy:'سعيد',sleeping:'نائم'};setReady(names[state]||state,state!=='sleeping');}
 $('sleepTimeout')?.addEventListener('change',()=>{$('sleepCustom').style.display=$('sleepTimeout').value==='custom'?'block':'none';});
 function saveSleepPreview(){const v=$('sleepTimeout').value==='custom'?parseInt($('sleepCustom').value||30)*1000:parseInt($('sleepTimeout').value);api('/api/settings','PUT',{enableSleepMode:swVal('sleepEnabled'),personality:{wakeWord:$('wakeWord').value},audio:{sleepTimeout:v,vadThreshold:parseInt($('vadSensitivity').value)}}).then(()=>{$('sleepMsg').textContent='تم حفظ إعدادات النوم والاستيقاظ تجريبيًا';$('sleepMsg').className='msg ok';}).catch(e=>{$('sleepMsg').textContent=e.message;$('sleepMsg').className='msg err';});}
-function selectRoom(el){document.querySelectorAll('#roomGrid .room').forEach(x=>x.classList.remove('sel'));el.classList.add('sel');const data={living:[['إضاءة غرفة المعيشة','● تعمل'],['مكيف الهواء','● متصل'],['التلفاز الذكي','● متوقف']],bed:[['إضاءة غرفة النوم','● متوقفة'],['حساس الحركة','● متصل']],kitchen:[['إضاءة المطبخ','● تعمل']],office:[['مقبس المكتب','● غير متصل']]};$('deviceList').innerHTML=(data[el.dataset.room]||[]).map(x=>'<div class="device '+(x[1].includes('غير')||x[1].includes('متوقف')?'off':'')+'"><span>'+x[0]+'</span><span class="dstate">'+x[1]+'</span></div>').join('');}
+async function selectRoom(el){document.querySelectorAll('#roomGrid .room').forEach(x=>x.classList.remove('sel'));el.classList.add('sel');try{const d=await api('/api/servers/check','POST',{});$('deviceList').innerHTML=d.success?'<div class="device"><span>خادم المنزل الذكي</span><span class="dstate">● متصل فعليًا</span></div>':'<div class="device off"><span>خادم المنزل الذكي</span><span class="dstate">● غير متصل أو غير مُعد</span></div>';}catch(e){$('deviceList').innerHTML='<div class="device off"><span>حالة الأجهزة غير متاحة</span><span class="dstate">● غير متصل</span></div>';}}
 </script>
 <script>
 /* Production firmware: use the real ESP32 API. Do not override window.fetch here. */

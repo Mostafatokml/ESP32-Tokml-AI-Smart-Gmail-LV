@@ -1,9 +1,32 @@
-TOKML AI SMART — automated repository test status
-=================================================
-Source uploaded: yes
-Duplicate WIFI_CONNECT_TIMEOUT macro: one duplicate definition removed from the uploaded copy.
-JavaScript syntax check: previously passed for the supplied preview HTML.
-ESP32 compilation: pending GitHub Actions run; not yet confirmed.
-Hardware test: not performed; physical ESP32 and modules required.
-Gemini Live: NOT IMPLEMENTED in this source. LiveAiManager::loop() is empty and prepareConnection() rejects the missing realtime adapter. UI startHomeLive() only changes visual status.
-No-key device mode: possible only with a real backend/proxy holding provider credentials securely; no backend deployment is included here.
+TOKML AI SMART - test report
+============================
+Baseline: main commit 072c6b4, tag baseline-before-audit
+Audit branch: audit/full-project-review
+
+Verified locally:
+- Repository is clean before edits.
+- Firmware embedded JavaScript passes node syntax parsing.
+- Live UI no longer accepts or stores Live API keys.
+- Live connected state is gated by the real /api/live/status response.
+- Backend health and missing-secret behavior tests are included.
+- Static route and Live safety checks are included.
+- Preview clearly distinguishes Demo Preview from Live Device Dashboard.
+
+Pending GitHub-hosted verification:
+- ESP32 Arduino CLI compile and firmware binary size.
+- Flash/PSRAM build flags.
+- JavaScript static workflow execution.
+- Backend npm test execution.
+
+Not performed:
+- Physical ESP32 boot and Wi-Fi station/AP test.
+- OLED, touch, LD2410C, INMP441 and MAX98357A hardware tests.
+- Gemini Live upstream handshake with real GEMINI_API_KEY.
+- Realtime microphone/speaker audio stream with physical hardware.
+
+Required external inputs:
+- ESP32-WROOM-32 / ESP32 DevKit V1.
+- Router and test credentials.
+- LD2410C, OLED, touch, INMP441 and MAX98357A if testing hardware.
+- Deployed Node Live Proxy.
+- Real Gemini API key stored only as GEMINI_API_KEY on the server.
