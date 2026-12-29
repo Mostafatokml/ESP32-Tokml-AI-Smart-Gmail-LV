@@ -1,7 +1,7 @@
 name: Deploy demo preview
 on:
   push:
-    branches: [main]
+    branches: [main, "audit/**"]
   workflow_dispatch:
 permissions:
   contents: read
