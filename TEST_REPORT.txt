@@ -1,0 +1,9 @@
+TOKML AI SMART — automated repository test status
+=================================================
+Source uploaded: yes
+Duplicate WIFI_CONNECT_TIMEOUT macro: one duplicate definition removed from the uploaded copy.
+JavaScript syntax check: previously passed for the supplied preview HTML.
+ESP32 compilation: pending GitHub Actions run; not yet confirmed.
+Hardware test: not performed; physical ESP32 and modules required.
+Gemini Live: NOT IMPLEMENTED in this source. LiveAiManager::loop() is empty and prepareConnection() rejects the missing realtime adapter. UI startHomeLive() only changes visual status.
+No-key device mode: possible only with a real backend/proxy holding provider credentials securely; no backend deployment is included here.
