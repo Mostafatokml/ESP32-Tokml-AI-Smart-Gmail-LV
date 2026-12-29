@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TOKML AI SMART | Project Preview</title>
+<style>
+:root{color-scheme:dark;--bg:#080d1b;--panel:#111a2e;--line:#263451;--text:#eef3ff;--muted:#9aabc9;--purple:#8b5cf6;--green:#34d399;--orange:#f59e0b;--red:#fb7185}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 80% 0,#1b2450 0,transparent 38%),var(--bg);font:16px system-ui;color:var(--text)}
+main{max-width:1100px;margin:auto;padding:28px 18px}.top{display:flex;align-items:center;justify-content:space-between;gap:15px;flex-wrap:wrap}
+h1{margin:8px 0;font-size:clamp(25px,5vw,40px)}p{color:var(--muted);line-height:1.8}.pill{border:1px solid var(--line);padding:8px 13px;border-radius:999px;color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:24px 0}.card{background:linear-gradient(145deg,#17223b,#10182b);border:1px solid var(--line);border-radius:18px;padding:18px}.card h2{font-size:17px;margin:0 0 12px}.value{font-size:23px;font-weight:750}.ok{color:var(--green)}.warn{color:var(--orange)}.bad{color:var(--red)}
+section{margin:18px 0}.links{display:flex;gap:12px;flex-wrap:wrap}a{color:#c4b5fd;text-decoration:none;border:1px solid #514080;border-radius:12px;padding:11px 15px}a:hover{background:#292047}
+li{margin:10px 0;color:var(--muted);line-height:1.7}.note{border-right:4px solid var(--orange);padding:12px 16px;background:#251d18;border-radius:10px}
+small{color:var(--muted)}
+</style></head>
+<body><main>
+<div class="top"><div><div class="pill">TOKML · ESP32 DevKit V1</div><h1>TOKML AI SMART</h1><p>معاينة حالة المشروع ومراجعة مكونات البناء والاختبار.</p></div><div class="pill">Firmware v3.0.2 · ESP32-WROOM-32</div></div>
+<div class="grid">
+<div class="card"><h2>مصدر Firmware</h2><div class="value ok">مرفوع</div><p>ملف ino كامل في مجلد firmware.</p></div>
+<div class="card"><h2>اختبار البناء</h2><div class="value warn">بانتظار CI</div><p>النتيجة تعتمد على تشغيل GitHub Actions.</p></div>
+<div class="card"><h2>اختبار العتاد</h2><div class="value warn">غير منفذ</div><p>يتطلب لوحة ESP32 فعلية ومكوناتها.</p></div>
+<div class="card"><h2>Gemini Live</h2><div class="value bad">غير مكتمل</div><p>لا يوجد realtime transport في المصدر الحالي.</p></div>
+</div>
+<section class="card"><h2>الإعدادات والهاردوير</h2><ul>
+<li>Board: ESP32 Dev Module — ESP32-WROOM-32 — Flash 4MB — No PSRAM.</li>
+<li>Wi-Fi AP: TOKML-AI-SETUP — عنوان الإعداد الافتراضي 192.168.4.1.</li>
+<li>OLED SH1106: SDA 22 / SCL 23 / I2C 0x3C.</li>
+<li>INMP441: I2S0 — BCLK 14 / WS 15 / DATA 13.</li>
+<li>MAX98357A: I2S1 — BCLK 26 / LRC 25 / DIN 27 / SD 21.</li>
+<li>LD2410C: RX 16 / TX 17 / 256000 baud — Touch GPIO32 — LED GPIO2.</li>
+</ul></section>
+<section class="note"><b>تنبيه Live:</b> هذه المعاينة لا تدّعي أن الاتصال المباشر يعمل. محرك Live داخل firmware لا يحتوي على WebSocket/Realtime adapter، وزر الواجهة وحده لا ينشئ جلسة. التشغيل بلا مفتاح على ESP32 يتطلب وسيطاً خلفياً حقيقياً يحمل اعتماد المزود؛ هذا الخادم غير مرفق أو منشور بعد.</section>
+<section class="card"><h2>روابط المشروع</h2><div class="links">
+<a href="../">المستودع</a><a href="../tree/main/firmware/TOKML_AI_SMART_Firmware">ملف Firmware</a><a href="../actions">اختبارات GitHub Actions</a><a href="../blob/main/README_AR.md">التوثيق</a>
+</div><p><small>هذه الصفحة تقرير معاينة ثابت وليست محاكي لوحة ESP32.</small></p></section>
+</main></body></html>
